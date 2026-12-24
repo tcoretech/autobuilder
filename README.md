@@ -29,7 +29,8 @@ All `deployments/*/` folders are gitignored — tokens and app secrets stay off 
   "git": {
     "repo":   "https://github.com/org/repo",
     "branch": "main",
-    "token":  "ghp_…"                        // optional; only needed for private repos
+    "ssh_key": "org__repo",                  // optional; preferred for private repos: a deploy key in keys/
+    "token":  "${GIT_TOKEN}"                 // optional; used only without ssh_key (resolved from .secrets.env)
   },
   "container": {
     "port":      3000,                       // port the app listens on inside the container
@@ -58,6 +59,23 @@ All `deployments/*/` folders are gitignored — tokens and app secrets stay off 
 ```
 
 `dockerfile_path` takes precedence over `dockerfile`. Specify at most one.
+
+### Private repositories: deploy keys
+
+Prefer a read-only deploy key over a token: it reaches one repository, can't
+push, and never leaves the builder.
+
+```bash
+umask 077; ssh-keygen -t ed25519 -N "" -C "autobuilder read-only org/repo" -f keys/org__repo
+gh api -X POST repos/org/repo/keys -f title="autobuilder (read-only)" \
+  -f key="$(cut -d' ' -f1,2 keys/org__repo.pub)" -F read_only=true
+```
+
+Then set `"git": {"ssh_key": "org__repo"}`. `keys/` sits outside
+`deployments/` and is mounted read-only into the builder alone, so no app
+container can mount it. The `https://github.com/...` repo URL is fetched over
+SSH, against GitHub's host keys pinned in `updater/github_known_hosts` (from
+`api.github.com/meta`). Deployments of the same repository can share a key.
 
 ## .env (app env vars)
 
