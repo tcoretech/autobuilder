@@ -161,11 +161,13 @@ Inside the autobuilder container, every POLL_INTERVAL seconds:
     ├─ if hash changed / missing image / missing, failed, or unhealthy container:
     │    ├─ build <name>:latest with the spec's build.args as --build-arg
     │    ├─ run automatic post_build_run, if configured
-    │    └─ docker run -d --name <name> --network <project>_default --label corekit.child=true --env-file .env <name>:latest
+    │    └─ docker run -d --name <name> --network <app network> --label corekit.child=true --env-file .env <name>:latest
     └─ continue
 ```
 
-All app containers live on the `<project>_default` network (e.g. `localai_default`), so Caddy and any other core-stack service can reach them by container name. Removing a deployment folder also removes the previously managed container during the next reconcile loop.
+By default app containers live on the `<project>_default` network (e.g. `localai_default`), so every core-stack service can reach them by container name, and they can reach every core-stack service. For public sites that is usually too much: set `APP_NETWORK=public-apps` in this service's `.env` to put them on their own network. Whatever routes traffic to them (CoreKit's `web-tunnel` joins `public-apps`) must be on it too. The setting applies when a container is next created; it does not move running ones.
+
+Removing a deployment folder also removes the previously managed container during the next reconcile loop.
 
 ## Volume mounts
 
@@ -199,7 +201,7 @@ Some deployments need a side-effect container after each rebuild — database mi
 }
 ```
 
-When `auto` is true, the autobuilder builds the named target into `<name>-post:latest` after each successful main-image build, runs it once with `--rm --env-file .env --network <project>_default`, then proceeds to (re)create the long-running app container. If the automatic post-build run fails, deployment stops and the existing app container is left in place.
+When `auto` is true, the autobuilder builds the named target into `<name>-post:latest` after each successful main-image build, runs it once with `--rm --env-file .env --network <app network>`, then proceeds to (re)create the long-running app container. If the automatic post-build run fails, deployment stops and the existing app container is left in place.
 
 When `auto` is false, the spec stays dormant and you trigger it manually:
 

@@ -5,9 +5,10 @@
 #   - clone/fetch the repo into /app/repos/<name>
 #   - on first run or new commit: rebuild the image and (re)create the container
 #
-# App containers are created directly via `docker run` on the project's default
-# network. CoreKit's generic child-label contract makes them discoverable even
-# though they are not Docker Compose services themselves.
+# App containers are created directly via `docker run` on APP_NETWORK, or the
+# project's default network when that is unset. CoreKit's generic child-label
+# contract makes them discoverable even though they are not Docker Compose
+# services themselves.
 
 set -u
 
@@ -15,7 +16,10 @@ DEPLOYMENTS_DIR="${DEPLOYMENTS_DIR:-/app/deployments}"
 REPOS_DIR="${REPOS_DIR:-/app/repos}"
 POLL_INTERVAL="${POLL_INTERVAL:-60}"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-localai}"
-NETWORK="${COMPOSE_PROJECT_NAME}_default"
+# APP_NETWORK puts app containers on their own network, away from the databases
+# and admin tools on the project's default one. Whatever routes traffic to the
+# apps must join it too.
+NETWORK="${APP_NETWORK:-${COMPOSE_PROJECT_NAME}_default}"
 
 # Host-side absolute path corresponding to DEPLOYMENTS_DIR inside this container.
 # Required so `docker run -v` can mount deployment subdirs onto app containers
