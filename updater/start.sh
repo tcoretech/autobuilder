@@ -24,6 +24,30 @@ DEPLOYMENTS_HOST_PATH="${DEPLOYMENTS_HOST_PATH:-}"
 
 log() { echo "[autobuilder] $*"; }
 
+# Run git with the deployment's token without putting it on the command line
+# or in .git/config, where `ps` and anyone reading the checkout could see it.
+# git asks GIT_ASKPASS for the credential when GitHub answers 401; the helper
+# reads it from the environment of that one git process.
+GIT_ASKPASS_HELPER="$(mktemp /tmp/git-askpass.XXXXXX)"
+cat > "$GIT_ASKPASS_HELPER" <<'ASKPASS'
+#!/bin/sh
+case "$1" in
+    Username*) echo "x-access-token" ;;
+    *)         printf '%s\n' "$AUTOBUILDER_GIT_TOKEN" ;;
+esac
+ASKPASS
+chmod 700 "$GIT_ASKPASS_HELPER"
+
+git_remote() {  # git_remote TOKEN GIT-ARGS...
+    local token="$1"; shift
+    if [ -n "$token" ]; then
+        AUTOBUILDER_GIT_TOKEN="$token" GIT_ASKPASS="$GIT_ASKPASS_HELPER" \
+            GIT_TERMINAL_PROMPT=0 git -c credential.helper= "$@"
+    else
+        GIT_TERMINAL_PROMPT=0 git "$@"
+    fi
+}
+
 ensure_network() {
     if ! docker network inspect "$NETWORK" >/dev/null 2>&1; then
         log "network $NETWORK not found — creating"
@@ -169,10 +193,6 @@ reconcile_one() {
 
     local image="${name}:latest"
     local repo_dir="$REPOS_DIR/$name"
-    local auth_url="$repo_url"
-    if [ -n "$token" ]; then
-        auth_url="${repo_url/https:\/\//https:\/\/git:$token@}"
-    fi
 
     # ── Git: clone or fetch ────────────────────────────────────────────────
     local changed=0
@@ -181,7 +201,7 @@ reconcile_one() {
         log "[$name] cloning $repo_url ($branch)"
         rm -rf "$repo_dir"
         mkdir -p "$(dirname "$repo_dir")"
-        if ! git clone -b "$branch" "$auth_url" "$repo_dir" >/dev/null 2>&1; then
+        if ! git_remote "$token" clone -b "$branch" "$repo_url" "$repo_dir" >/dev/null 2>&1; then
             log "[$name] clone failed"
             return 1
         fi
@@ -190,8 +210,9 @@ reconcile_one() {
     else
         (
             cd "$repo_dir" || exit 1
-            git remote set-url origin "$auth_url"
-            git fetch origin "$branch" >/dev/null 2>&1
+            # Also rewrites a remote saved with credentials by older versions.
+            git remote set-url origin "$repo_url"
+            git_remote "$token" fetch origin "$branch" >/dev/null 2>&1
         ) || { log "[$name] fetch failed"; return 1; }
 
         local_sha=$(  git -C "$repo_dir" rev-parse HEAD              2>/dev/null || echo "")
@@ -515,11 +536,9 @@ run_post_only() {
     local repo_dir="$REPOS_DIR/$name"
     if [ ! -d "$repo_dir/.git" ]; then
         log "[$name] cloning $repo_url ($branch) for post-build run"
-        local auth_url="$repo_url"
-        [ -n "$token" ] && auth_url="${repo_url/https:\/\//https:\/\/git:$token@}"
         rm -rf "$repo_dir"
         mkdir -p "$(dirname "$repo_dir")"
-        git clone -b "$branch" "$auth_url" "$repo_dir" >/dev/null 2>&1 || { log "[$name] clone failed"; return 1; }
+        git_remote "$token" clone -b "$branch" "$repo_url" "$repo_dir" >/dev/null 2>&1 || { log "[$name] clone failed"; return 1; }
     fi
 
     cd "$repo_dir" || return 1
