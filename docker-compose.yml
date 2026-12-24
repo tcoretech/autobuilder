@@ -13,5 +13,7 @@ services:
       - ./keys:/app/keys:ro
     environment:
       - COMPOSE_PROJECT_NAME=${PROJECT_NAME:-localai}
+      # Network for app containers. Empty means the project's default network.
+      - APP_NETWORK=${APP_NETWORK:-}
       - POLL_INTERVAL=${POLL_INTERVAL:-60}
       - DEPLOYMENTS_HOST_PATH=${DEPLOYMENTS_HOST_PATH:-}
