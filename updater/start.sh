@@ -38,9 +38,24 @@ esac
 ASKPASS
 chmod 700 "$GIT_ASKPASS_HELPER"
 
-git_remote() {  # git_remote TOKEN GIT-ARGS...
+KEYS_DIR="${KEYS_DIR:-/app/keys}"
+KNOWN_HOSTS="${KNOWN_HOSTS:-/app/github_known_hosts}"
+
+# git.ssh_key names a private key in KEYS_DIR (mounted read-only, outside
+# deployments/, so no app container can mount it). A deploy key reaches one
+# repository, read-only, and is never sent anywhere: preferred over a token.
+ssh_url() {  # https://github.com/owner/repo(.git) -> git@github.com:owner/repo.git
+    local url="${1%.git}"
+    url="${url#https://github.com/}"
+    printf 'git@github.com:%s.git' "$url"
+}
+
+git_remote() {  # git_remote CREDENTIAL GIT-ARGS...  (CREDENTIAL: token, ssh:<key path>, or empty)
     local token="$1"; shift
-    if [ -n "$token" ]; then
+    if [[ "$token" == ssh:* ]]; then
+        GIT_SSH_COMMAND="ssh -i ${token#ssh:} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_HOSTS" \
+            GIT_TERMINAL_PROMPT=0 git "$@"
+    elif [ -n "$token" ]; then
         AUTOBUILDER_GIT_TOKEN="$token" GIT_ASKPASS="$GIT_ASKPASS_HELPER" \
             GIT_TERMINAL_PROMPT=0 git -c credential.helper= "$@"
     else
@@ -171,6 +186,16 @@ reconcile_one() {
         fi
         expand_env_in "$token"
     )"
+    local ssh_key
+    ssh_key=$(jq -r '.git.ssh_key // ""' "$spec")
+    if [ -n "$ssh_key" ]; then
+        if [[ "$ssh_key" == */* ]] || [ ! -f "$KEYS_DIR/$ssh_key" ]; then
+            log "[$name] git.ssh_key '$ssh_key' is not a key file in $KEYS_DIR"
+            return 1
+        fi
+        token="ssh:$KEYS_DIR/$ssh_key"
+        [ -n "$repo_url" ] && repo_url="$(ssh_url "$repo_url")"
+    fi
     port=$(        jq -r '.container.port // 3000'      "$spec")
     host_port=$(   jq -r '.container.host_port // empty' "$spec")
     cmd=$(         jq -r '.container.command // empty'  "$spec")
@@ -513,6 +538,16 @@ run_post_only() {
         fi
         expand_env_in "$token"
     )"
+    local ssh_key
+    ssh_key=$(jq -r '.git.ssh_key // ""' "$spec")
+    if [ -n "$ssh_key" ]; then
+        if [[ "$ssh_key" == */* ]] || [ ! -f "$KEYS_DIR/$ssh_key" ]; then
+            log "[$name] git.ssh_key '$ssh_key' is not a key file in $KEYS_DIR"
+            return 1
+        fi
+        token="ssh:$KEYS_DIR/$ssh_key"
+        [ -n "$repo_url" ] && repo_url="$(ssh_url "$repo_url")"
+    fi
     local -a build_arg_patterns=()
     mapfile -t build_arg_patterns < <(jq -r '.build.args // [] | .[]' "$spec")
     for pattern in "${build_arg_patterns[@]}"; do

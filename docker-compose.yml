@@ -9,6 +9,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./deployments:/app/deployments:ro
       - ./data/repos:/app/repos
+      # Deploy keys (git.ssh_key). Builder-only: outside deployments/.
+      - ./keys:/app/keys:ro
     environment:
       - COMPOSE_PROJECT_NAME=${PROJECT_NAME:-localai}
       - POLL_INTERVAL=${POLL_INTERVAL:-60}

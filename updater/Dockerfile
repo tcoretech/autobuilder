@@ -1,6 +1,6 @@
 FROM docker:cli
 
-RUN apk add --no-cache git bash curl jq
+RUN apk add --no-cache git bash curl jq openssh-client
 
 # Install Docker Compose plugin
 RUN mkdir -p /usr/local/lib/docker/cli-plugins && \
@@ -11,6 +11,8 @@ WORKDIR /app
 
 COPY start.sh /app/start.sh
 COPY templates /app/templates
+# GitHub's SSH host keys (api.github.com/meta), pinned for git.ssh_key fetches.
+COPY github_known_hosts /app/github_known_hosts
 RUN chmod +x /app/start.sh
 
 ENTRYPOINT ["/app/start.sh"]

@@ -3,3 +3,6 @@ data/
 
 # Service-level env (may contain overrides)
 .env
+
+# Deploy keys (git.ssh_key)
+keys/
