@@ -1,7 +1,8 @@
 #!/bin/bash
 # AutoBuilder updater — one process, many deployments.
 # Scans /app/deployments/*/ every POLL_INTERVAL seconds. For each deployment:
-#   - read service.json (spec) and .env (app env vars)
+#   - read service.json (spec), .env (app env vars) and .migrate.env (extra env
+#     vars for post_build_run alone)
 #   - clone/fetch the repo into /app/repos/<name>
 #   - on first run or new commit: rebuild the image and (re)create the container
 #
@@ -124,6 +125,7 @@ hash_file_or_empty() {
 
 compute_config_hash() {
     local remote_sha="$1" spec="$2" envfile="$3" custom_dockerfile="$4" deploy_dir="$5"
+    local migrate_envfile="$deploy_dir/.migrate.env"
     local custom_dockerfile_hash=""
 
     if [ -n "$custom_dockerfile" ] && [ -f "$deploy_dir/$custom_dockerfile" ]; then
@@ -135,6 +137,11 @@ compute_config_hash() {
         printf 'service_json_sha=%s\n' "$(hash_file_or_empty "$spec")"
         printf 'env_sha=%s\n' "$(hash_file_or_empty "$envfile")"
         printf 'custom_dockerfile_sha=%s\n' "$custom_dockerfile_hash"
+        # Only when present, so deployments without one keep their hash and
+        # aren't rebuilt.
+        if [ -f "$migrate_envfile" ]; then
+            printf 'migrate_env_sha=%s\n' "$(hash_file_or_empty "$migrate_envfile")"
+        fi
     } | sha256sum | awk '{print $1}'
 }
 
@@ -167,6 +174,9 @@ reconcile_one() {
 
     local spec="$dir/service.json"
     local envfile="$dir/.env"
+    # Extra vars for post_build_run alone, e.g. the database's admin login. Never
+    # passed to the app container or to a build.
+    local migrate_envfile="$dir/.migrate.env"
     [ -f "$spec" ] || return 0
 
     local repo_url branch token port host_port cmd custom_df dockerfile_path target
@@ -428,6 +438,7 @@ reconcile_one() {
             --label "corekit.service=$name"
         )
         [ -f "$envfile" ] && pbr_run+=( --env-file "$envfile" )
+        [ -f "$migrate_envfile" ] && pbr_run+=( --env-file "$migrate_envfile" )
         if [ -n "$pbr_cmd" ]; then
             pbr_run+=( "$pbr_image" sh -c "$pbr_cmd" )
         else
@@ -519,6 +530,9 @@ run_post_only() {
     local dir="$DEPLOYMENTS_DIR/$name"
     local spec="$dir/service.json"
     local envfile="$dir/.env"
+    # Extra vars for post_build_run alone, e.g. the database's admin login. Never
+    # passed to the app container or to a build.
+    local migrate_envfile="$dir/.migrate.env"
     [ -f "$spec" ] || { log "[$name] no service.json"; return 1; }
 
     local repo_url branch token
@@ -626,6 +640,7 @@ run_post_only() {
         --label "corekit.service=$name"
     )
     [ -f "$envfile" ] && pbr_run+=( --env-file "$envfile" )
+    [ -f "$migrate_envfile" ] && pbr_run+=( --env-file "$migrate_envfile" )
     if [ -n "$pbr_cmd" ]; then
         pbr_run+=( "$pbr_image" sh -c "$pbr_cmd" )
     else
