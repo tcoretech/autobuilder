@@ -7,8 +7,9 @@
 #   - on first run or new commit: rebuild the image and (re)create the container
 #
 # App containers are created directly via `docker run` on the project's default
-# network. CoreKit's generic child-label contract makes them discoverable even
-# though they are not Docker Compose services themselves.
+# network, or each on a network of its own when APP_NETWORK_PREFIX is set.
+# CoreKit's generic child-label contract makes them discoverable even though they
+# are not Docker Compose services themselves.
 
 set -u
 
@@ -16,7 +17,14 @@ DEPLOYMENTS_DIR="${DEPLOYMENTS_DIR:-/app/deployments}"
 REPOS_DIR="${REPOS_DIR:-/app/repos}"
 POLL_INTERVAL="${POLL_INTERVAL:-60}"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-localai}"
-NETWORK="${COMPOSE_PROJECT_NAME}_default"
+DEFAULT_NETWORK="${COMPOSE_PROJECT_NAME}_default"
+# With APP_NETWORK_PREFIX=site- the app "blog" gets the network "site-blog", away
+# from the other apps and from everything on the default network. APP_ROUTERS
+# names the containers that carry traffic to the apps, separated by spaces; they
+# are connected to every app network, and again if they are recreated.
+APP_NETWORK_PREFIX="${APP_NETWORK_PREFIX:-}"
+APP_ROUTERS="${APP_ROUTERS:-}"
+ROUTER_INTERVAL="${ROUTER_INTERVAL:-10}"
 
 # Host-side absolute path corresponding to DEPLOYMENTS_DIR inside this container.
 # Required so `docker run -v` can mount deployment subdirs onto app containers
@@ -64,11 +72,42 @@ git_remote() {  # git_remote CREDENTIAL GIT-ARGS...  (CREDENTIAL: token, ssh:<ke
     fi
 }
 
-ensure_network() {
-    if ! docker network inspect "$NETWORK" >/dev/null 2>&1; then
-        log "network $NETWORK not found — creating"
-        docker network create "$NETWORK" >/dev/null || true
+network_for() {  # network_for DEPLOYMENT
+    if [ -n "$APP_NETWORK_PREFIX" ]; then
+        printf '%s%s' "$APP_NETWORK_PREFIX" "$1"
+    else
+        printf '%s' "$DEFAULT_NETWORK"
     fi
+}
+
+ensure_network() {  # ensure_network NETWORK [DEPLOYMENT]
+    docker network inspect "$1" >/dev/null 2>&1 && return 0
+    log "network $1 not found — creating"
+    docker network create \
+        ${2:+--label "corekit.autobuilder.project=$COMPOSE_PROJECT_NAME"} \
+        ${2:+--label "corekit.autobuilder.deployment=$2"} \
+        "$1" >/dev/null
+}
+
+app_networks() {  # "<network> <deployment>" for each app network of this project
+    docker network ls --filter "label=corekit.autobuilder.project=$COMPOSE_PROJECT_NAME" \
+        --format '{{.Name}} {{.Label "corekit.autobuilder.deployment"}}'
+}
+
+connect_routers() {
+    [ -n "$APP_NETWORK_PREFIX" ] && [ -n "$APP_ROUTERS" ] || return 0
+    local router joined network
+    for router in $APP_ROUTERS; do
+        joined="$(docker inspect --type container "$router" \
+            --format '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' 2>/dev/null)" || continue
+        while read -r network _; do
+            [ -n "$network" ] || continue
+            grep -qxF "$network" <<< "$joined" && continue
+            if docker network connect "$network" "$router" >/dev/null 2>&1; then
+                log "connected $router to $network"
+            fi
+        done < <(app_networks)
+    done
 }
 
 # Expand ${VAR} and ${VAR:-default} occurrences in $1 against the calling
@@ -401,6 +440,13 @@ reconcile_one() {
         return 1
     fi
 
+    local network
+    network="$(network_for "$name")"
+    if ! ensure_network "$network" ${APP_NETWORK_PREFIX:+"$name"}; then
+        log "[$name] could not create network $network"
+        return 1
+    fi
+
     # ── post_build_run: one-shot container (e.g. migrations) ───────────────
     # Schema: { "dockerfile_path": "...", "target": "...", "command": "...",
     #           "image_tag": "..." (default <name>-post:latest),
@@ -427,7 +473,7 @@ reconcile_one() {
         local -a pbr_run=(
             docker run
             --rm
-            --network "$NETWORK"
+            --network "$network"
             --label "corekit.autobuilder=true"
             --label "corekit.autobuilder.parent=autobuilder"
             --label "corekit.autobuilder.project=$COMPOSE_PROJECT_NAME"
@@ -452,14 +498,14 @@ reconcile_one() {
     fi
 
     # ── (Re)create container ───────────────────────────────────────────────
-    log "[$name] (re)creating container on network $NETWORK"
+    log "[$name] (re)creating container on network $network"
     docker rm -f "$name" >/dev/null 2>&1 || true
 
     local -a run_args=(
         -d
         --name "$name"
         --restart always
-        --network "$NETWORK"
+        --network "$network"
         --label "corekit.autobuilder=true"
         --label "corekit.autobuilder.parent=autobuilder"
         --label "corekit.autobuilder.project=$COMPOSE_PROJECT_NAME"
@@ -518,6 +564,7 @@ reconcile_one() {
         fi
     fi
 
+    connect_routers
     log "[$name] deployed"
     return 0
 }
@@ -626,10 +673,13 @@ run_post_only() {
     log "[$name] post-build (manual): building $pbr_image"
     "${pbr_build[@]}" || { log "[$name] build failed"; return 1; }
 
+    local network
+    network="$(network_for "$name")"
+    ensure_network "$network" ${APP_NETWORK_PREFIX:+"$name"} || { log "[$name] could not create network $network"; return 1; }
     local -a pbr_run=(
         docker run
         --rm
-        --network "$NETWORK"
+        --network "$network"
         --label "corekit.autobuilder=true"
         --label "corekit.autobuilder.parent=autobuilder"
         --label "corekit.autobuilder.project=$COMPOSE_PROJECT_NAME"
@@ -671,6 +721,16 @@ prune_removed_deployments() {
             docker rm -f "$container_name" >/dev/null 2>&1 || true
         fi
     done
+
+    local network deployment router
+    while read -r network deployment; do
+        [ -n "$deployment" ] && [ ! -f "$DEPLOYMENTS_DIR/$deployment/service.json" ] || continue
+        for router in $APP_ROUTERS; do
+            docker network disconnect "$network" "$router" >/dev/null 2>&1 || true
+        done
+        # Fails, and is retried, while anything else is still connected.
+        docker network rm "$network" >/dev/null 2>&1 && log "[$deployment] removed network $network"
+    done < <(app_networks)
 }
 
 # ── Entrypoint ───────────────────────────────────────────────────────────────
@@ -680,9 +740,15 @@ if [ "${1:-}" = "run-post" ]; then
 fi
 
 # ── Main loop ────────────────────────────────────────────────────────────────
-log "started — project=$COMPOSE_PROJECT_NAME network=$NETWORK interval=${POLL_INTERVAL}s"
+log "started — project=$COMPOSE_PROJECT_NAME network=$(network_for "<app>")${APP_ROUTERS:+ routers=$APP_ROUTERS} interval=${POLL_INTERVAL}s"
 [ -n "$DEPLOYMENTS_HOST_PATH" ] && log "deployments host path: $DEPLOYMENTS_HOST_PATH"
-ensure_network
+ensure_network "$DEFAULT_NETWORK"
+
+# In the background, because a build can hold up the main loop for minutes and a
+# recreated router reaches no app until it is connected again.
+if [ -n "$APP_NETWORK_PREFIX" ] && [ -n "$APP_ROUTERS" ]; then
+    while true; do connect_routers; sleep "$ROUTER_INTERVAL"; done &
+fi
 
 while true; do
     shopt -s nullglob

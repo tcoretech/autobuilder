@@ -13,5 +13,14 @@ services:
       - ./keys:/app/keys:ro
     environment:
       - COMPOSE_PROJECT_NAME=${PROJECT_NAME:-localai}
+      # One network per app, and who routes to them: see README, "Networks".
+      - APP_NETWORK_PREFIX=${APP_NETWORK_PREFIX:-}
+      - APP_ROUTERS=${APP_ROUTERS:-}
       - POLL_INTERVAL=${POLL_INTERVAL:-60}
       - DEPLOYMENTS_HOST_PATH=${DEPLOYMENTS_HOST_PATH:-}
+    # It holds the Docker socket and serves nothing, so nothing shares its network.
+    networks:
+      - builder
+
+networks:
+  builder: {}

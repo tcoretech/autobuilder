@@ -163,11 +163,32 @@ Inside the autobuilder container, every POLL_INTERVAL seconds:
     ├─ if hash changed / missing image / missing, failed, or unhealthy container:
     │    ├─ build <name>:latest with the spec's build.args as --build-arg
     │    ├─ run automatic post_build_run, if configured
-    │    └─ docker run -d --name <name> --network <project>_default --label corekit.child=true --env-file .env <name>:latest
+    │    └─ docker run -d --name <name> --network <app network> --label corekit.child=true --env-file .env <name>:latest
     └─ continue
 ```
 
-All app containers live on the `<project>_default` network (e.g. `localai_default`), so Caddy and any other core-stack service can reach them by container name. Removing a deployment folder also removes the previously managed container during the next reconcile loop.
+By default app containers live on the `<project>_default` network (e.g. `localai_default`), so every core-stack service can reach them by container name, and they can reach every core-stack service and each other.
+
+### Networks
+
+For public sites that is usually too much. Two settings in this service's `.env` give each app a network of its own:
+
+```
+APP_NETWORK_PREFIX=site-
+APP_ROUTERS=web-tunnel
+```
+
+The app `blog` then runs on `site-blog` and can reach the internet, but no other app and nothing on the default network. `APP_ROUTERS` names the containers that carry traffic to the apps. AutoBuilder connects them to every app network, and again within about 10 seconds if they are recreated. Without a router nothing can reach the apps.
+
+- Routers should have IP forwarding off (`sysctls: net.ipv4.ip_forward: 0`), so an app cannot send packets through them to another network.
+- The prefix should sort after the router's own network. Docker takes the default route from the first network by name, and a new first one would move the router's outbound connections.
+- The setting applies when a container is next created. It does not move running ones.
+- An app's network is removed with its deployment folder.
+- Docker's default address pools hold about 30 networks.
+
+AutoBuilder has a network to itself, because it holds the Docker socket and serves nothing.
+
+Removing a deployment folder also removes the previously managed container during the next reconcile loop.
 
 ## Volume mounts
 
@@ -201,7 +222,7 @@ Some deployments need a side-effect container after each rebuild — database mi
 }
 ```
 
-When `auto` is true, the autobuilder builds the named target into `<name>-post:latest` after each successful main-image build, runs it once with `--rm --env-file .env --env-file .migrate.env --network <project>_default`, then proceeds to (re)create the long-running app container. If the automatic post-build run fails, deployment stops and the existing app container is left in place.
+When `auto` is true, the autobuilder builds the named target into `<name>-post:latest` after each successful main-image build, runs it once with `--rm --env-file .env --env-file .migrate.env --network <app network>`, then proceeds to (re)create the long-running app container. If the automatic post-build run fails, deployment stops and the existing app container is left in place.
 
 When `auto` is false, the spec stays dormant and you trigger it manually:
 
