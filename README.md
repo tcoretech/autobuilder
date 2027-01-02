@@ -6,7 +6,7 @@ The autobuilder polls the deployments folder and reconciles app containers direc
 
 Each app container is labeled with CoreKit's generic managed-child labels (`corekit.child=true`, `corekit.parent.service`, `corekit.project`, and `corekit.service`). `corekit ps` includes any container using that generic contract, and `corekit down autobuilder` removes AutoBuilder's children through this service's cleanup hook. If the `autobuilder` profile is disabled, `corekit up` pruning also stops the disabled parent service so its cleanup hook can remove labeled children.
 
-The deployment hash covers the fetched repo commit, `service.json`, `.env`, and any deployment-folder Dockerfile override. AutoBuilder stores that hash as Docker labels on the image and app container, so changes to runtime env, build args, ports, commands, volumes, or deployment Dockerfile content are reconciled even when the git commit is unchanged.
+The deployment hash covers the fetched repo commit, `service.json`, `.env`, `.migrate.env` (when there is one), and any deployment-folder Dockerfile override. AutoBuilder stores that hash as Docker labels on the image and app container, so changes to runtime env, build args, ports, commands, volumes, or deployment Dockerfile content are reconciled even when the git commit is unchanged.
 
 ## Deployment anatomy
 
@@ -16,6 +16,7 @@ Each deployment is a folder containing a spec file, an env file, and optionally 
 deployments/main-site/
 ├── service.json   # git repo, branch, token, port, build args, command (structured)
 ├── .env           # app environment variables (passed via --env-file)
+├── .migrate.env   # (optional) extra variables for post_build_run alone
 └── Dockerfile     # (optional) custom Dockerfile if the repo doesn't have one
 ```
 
@@ -94,6 +95,7 @@ VITE_ALLOWED_HOSTS=tcoretech.com,localhost,main-site
 |---|---|---|
 | `docker build` | Vars from the deployment's own `.env` whose keys match `build.args` globs — passed as `--build-arg`; use `"*"` only when you intentionally want every key from that one deployment `.env` | `service.json` → `build.args` |
 | Container runtime | Every var in `.env` — passed via `--env-file` | `.env` alone |
+| `post_build_run` | Every var in `.env`, then every var in `.migrate.env`, which wins where both set one | `.env` and `.migrate.env` |
 
 Frontend frameworks that inline env vars at compile time (Vite, Next.js, Create React App) need **build-time** args. Everything else lives happily in the runtime env. Prefer narrow patterns like `NEXT_PUBLIC_*`, `VITE_*`, or `PUBLIC_*`. Passing `"*"` is convenient, but Docker build args are not a secret mechanism and may be exposed through Dockerfile usage, image metadata/provenance, or build cache. For in-repo Dockerfiles, the Dockerfile still needs matching `ARG` declarations before Docker will make those values available during build.
 
@@ -165,7 +167,26 @@ Inside the autobuilder container, every POLL_INTERVAL seconds:
     └─ continue
 ```
 
-By default app containers live on the `<project>_default` network (e.g. `localai_default`), so every core-stack service can reach them by container name, and they can reach every core-stack service. For public sites that is usually too much: set `APP_NETWORK=public-apps` in this service's `.env` to put them on their own network. Whatever routes traffic to them (CoreKit's `web-tunnel` joins `public-apps`) must be on it too. The setting applies when a container is next created; it does not move running ones.
+By default app containers live on the `<project>_default` network (e.g. `localai_default`), so every core-stack service can reach them by container name, and they can reach every core-stack service and each other.
+
+### Networks
+
+For public sites that is usually too much. Two settings in this service's `.env` give each app a network of its own:
+
+```
+APP_NETWORK_PREFIX=site-
+APP_ROUTERS=web-tunnel
+```
+
+The app `blog` then runs on `site-blog` and can reach the internet, but no other app and nothing on the default network. `APP_ROUTERS` names the containers that carry traffic to the apps. AutoBuilder connects them to every app network, and again within about 10 seconds if they are recreated. Without a router nothing can reach the apps.
+
+- Routers should have IP forwarding off (`sysctls: net.ipv4.ip_forward: 0`), so an app cannot send packets through them to another network.
+- The prefix should sort after the router's own network. Docker takes the default route from the first network by name, and a new first one would move the router's outbound connections.
+- The setting applies when a container is next created. It does not move running ones.
+- An app's network is removed with its deployment folder.
+- Docker's default address pools hold about 30 networks.
+
+AutoBuilder has a network to itself, because it holds the Docker socket and serves nothing.
 
 Removing a deployment folder also removes the previously managed container during the next reconcile loop.
 
@@ -201,7 +222,7 @@ Some deployments need a side-effect container after each rebuild — database mi
 }
 ```
 
-When `auto` is true, the autobuilder builds the named target into `<name>-post:latest` after each successful main-image build, runs it once with `--rm --env-file .env --network <app network>`, then proceeds to (re)create the long-running app container. If the automatic post-build run fails, deployment stops and the existing app container is left in place.
+When `auto` is true, the autobuilder builds the named target into `<name>-post:latest` after each successful main-image build, runs it once with `--rm --env-file .env --env-file .migrate.env --network <app network>`, then proceeds to (re)create the long-running app container. If the automatic post-build run fails, deployment stops and the existing app container is left in place.
 
 When `auto` is false, the spec stays dormant and you trigger it manually:
 
@@ -210,6 +231,19 @@ corekit run autobuilder migrate <name>
 ```
 
 The CLI invokes `docker exec autobuilder /app/start.sh run-post <name>`, which performs the same build + run flow on demand regardless of the `auto` flag.
+
+### Keep the migration login out of the app: `.migrate.env`
+
+Migrations usually need a database login that the running app must not have. Put it in `.migrate.env`, beside `.env`:
+
+```bash
+# deployments/my-app/.env             the app's own, restricted login
+DATABASE_URL=postgresql://app_role:...
+# deployments/my-app/.migrate.env     post_build_run only
+MIGRATION_DATABASE_URL=postgresql://admin:...
+```
+
+Only the post-build container gets it: it is never passed to the app container or used for build args. Take the variable out of `.env` as well, or the app still has it. Changing the file redeploys the app, as changing `.env` does. The file is optional. Keep it readable by its owner alone (`chmod 600`).
 
 ## Standalone usage (without corekit)
 

@@ -112,6 +112,11 @@ cmd_show() {
         echo "── .env ──"
         cat "$DEPLOYMENTS_DIR/$name/.env"
     fi
+    if [ -f "$DEPLOYMENTS_DIR/$name/.migrate.env" ]; then
+        echo ""
+        echo "── .migrate.env (names only) ──"
+        sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$DEPLOYMENTS_DIR/$name/.migrate.env"
+    fi
 }
 
 cmd_add() {
@@ -252,7 +257,7 @@ Usage: corekit run autobuilder <command> [args]
 Commands:
   list                     List all deployments with container status
   status [name]            Short status (all, or for one deployment)
-  show <name>              Show service.json (token redacted) and .env
+  show <name>              Show service.json (token redacted), .env and .migrate.env names
   add <name>               Scaffold a new deployment from the _example template
   remove <name>            Stop container, remove image, delete deployment folder
   logs [args]              Follow the autobuilder's logs (extra args passed to docker logs)
@@ -264,7 +269,7 @@ Commands:
   edit <name>              Open service.json in $EDITOR
   help                     Show this message
 
-Config lives in: deployments/<name>/{service.json, .env}
+Config lives in: deployments/<name>/{service.json, .env, .migrate.env}
 HELP
 }
 
